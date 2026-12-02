@@ -20,6 +20,7 @@ import asyncio
 import json
 import logging
 import os
+import re
 import sys
 import threading
 import time
@@ -858,6 +859,86 @@ def _keyword_hit(text: str, keywords) -> bool:
     return any(k in norm for k in keywords)
 
 
+# ---------------------------------------------------------------------------
+# 按「份数」喂食：1 份 = 5g，喂食器支持 5g~50g 共 10 档
+# ---------------------------------------------------------------------------
+FEED_GRAM_PER_UNIT = 5
+FEED_OPTIONS = {
+    5: "1/20th Cup (5g)", 10: "1/10th Cup (10g)", 15: "3/20th Cup (15g)",
+    20: "1/5th Cup (20g)", 25: "1/4th Cup (25g)", 30: "3/10th Cup (30g)",
+    35: "7/20th Cup (35g)", 40: "2/5th Cup (40g)", 45: "9/20th Cup (45g)",
+    50: "1/2 Cup (50g)",
+}
+FEED_MAX_GRAM = 50          # 单次上限（喂食器本身最大档）
+_CN_NUM = {"零": 0, "一": 1, "二": 2, "两": 2, "三": 3, "四": 4, "五": 5,
+           "六": 6, "七": 7, "八": 8, "九": 9, "十": 10}
+
+
+def _cn_to_int(s: str) -> int:
+    """一~十、十二、二十 这类中文数字转 int；识别不了返回 0。"""
+    if not s:
+        return 0
+    if s.isdigit():
+        return int(s)
+    if s == "十":
+        return 10
+    if "十" in s:
+        a, _, b = s.partition("十")
+        return (_CN_NUM.get(a, 1)) * 10 + (_CN_NUM.get(b, 0))
+    return _CN_NUM.get(s, 0)
+
+
+_AMOUNT_VERB_RE = re.compile(r"(添加|加|来|再|出|要|补)")
+
+
+def is_amount_feed(text: str) -> bool:
+    """带数量的话是不是在说喂食。
+
+    有「粮 / 喂」直接算；只有「x 份」时必须带动作动词，
+    否则「我吃了 2 份饭」这种也会被当成喂猫。
+    """
+    if "粮" in text or "喂" in text:
+        return True
+    return "份" in text and bool(_AMOUNT_VERB_RE.search(text))
+
+
+def parse_feed_amount(text: str) -> int | None:
+    """从话里解析要出多少克：支持「3 份 / 三份 / 3 分 / 20克 / 20g」。
+
+    返回 5~50 之间的克数（按 5g 取整）；不带数量返回 None。
+    """
+    t = text.replace(" ", "")
+    pats = [r"(\d+(?:\.\d+)?|[一两二三四五六七八九十]+)份"]
+    if "粮" in t or "喂" in t:
+        # 语音识别常把「份」识别成「分」，只在喂食语境下才宽松匹配，避免「加3分钟」误触发
+        pats.append(r"(\d+(?:\.\d+)?|[一两二三四五六七八九十]+)分")
+    for p in pats:
+        m = re.search(p, t)
+        if not m:
+            continue
+        raw = m.group(1)
+        grams = (float(raw) if raw[0].isdigit() else _cn_to_int(raw)) * FEED_GRAM_PER_UNIT
+        grams = int(grams / FEED_GRAM_PER_UNIT + 0.5) * FEED_GRAM_PER_UNIT
+        if grams > 0:
+            return max(FEED_GRAM_PER_UNIT, min(FEED_MAX_GRAM, grams))
+    m = re.search(r"(\d+)(?:g|G|克)", t)
+    if m:
+        g = int(m.group(1))
+        g = int(round(g / FEED_GRAM_PER_UNIT)) * FEED_GRAM_PER_UNIT
+        return max(FEED_GRAM_PER_UNIT, min(FEED_MAX_GRAM, g))
+    return None
+
+
+def _feed_cmd_with_grams(base: dict, grams: int) -> dict:
+    """基于默认喂食口令复制一份，把出粮量改成指定克数。"""
+    cmd = dict(base)
+    data = dict(base.get("data") or {})
+    data["option"] = FEED_OPTIONS.get(grams, FEED_OPTIONS[10])
+    cmd["data"] = data
+    cmd["feed_grams"] = grams
+    return cmd
+
+
 def match_command(text: str) -> dict | None:
     """把识别文本匹配到口令映射。返回命中的命令或 None（含否定意图/冷却/喂食限额）。"""
     # 急停优先级最高：不执行动作，只把喂食锁死
@@ -868,8 +949,17 @@ def match_command(text: str) -> dict | None:
         log.info("口令「%s」含停止/否定词，不执行任何动作", text)
         return None
     norm = _normalize_text(text)
-    for cmd in COMMANDS:
-        if not _keyword_hit(text, cmd["keywords"]):
+    # 「添加3份猫粮」这类带数量的话命中不了关键词，先按克数合成一条喂食口令
+    candidates = []
+    grams = parse_feed_amount(text)
+    feed_base = next((c for c in COMMANDS if c.get("kind") == "feed"), None)
+    if grams and feed_base and is_amount_feed(text):
+        candidates.append(_feed_cmd_with_grams(feed_base, grams))
+    candidates.extend(COMMANDS)
+
+    for cmd in candidates:
+        # 合成出来的喂食口令已带克数，跳过关键词校验（原文里确实没有关键词）
+        if not cmd.get("feed_grams") and not _keyword_hit(text, cmd["keywords"]):
             continue
         label = (cmd.get("script") or cmd.get("service") or "?") + str(
             cmd.get("data", {}).get("entity_id", ""))
@@ -946,6 +1036,9 @@ async def poll_loop(hardware: str, cookie: dict, probe_seconds: float = 0) -> No
                 if cmd is None:
                     continue
                 label = cmd.get("script") or cmd.get("service")
+                if cmd.get("feed_grams"):
+                    log.info("本次出粮 %dg（%d 份）",
+                             cmd["feed_grams"], cmd["feed_grams"] // FEED_GRAM_PER_UNIT)
                 code, body = exec_command(cmd)
                 log.info("HA %s -> HTTP %s %s", label, code, body[:80])
                 if code != 200:
@@ -2738,10 +2831,15 @@ class _PanelHandler(BaseHTTPRequestHandler):
             if _is_negative(text):
                 return self._send(200, {"match": None,
                                         "reason": "含停止/否定词，按设计不执行任何动作"})
-            for c in COMMANDS:
-                if _keyword_hit(text, c["keywords"]):
-                    cmd = c
-                    break
+            grams = parse_feed_amount(text)
+            feed_base = next((c for c in COMMANDS if c.get("kind") == "feed"), None)
+            if grams and feed_base and is_amount_feed(text):
+                cmd = _feed_cmd_with_grams(feed_base, grams)
+            else:
+                for c in COMMANDS:
+                    if _keyword_hit(text, c["keywords"]):
+                        cmd = c
+                        break
             out = {"match": cmd}
             if cmd and cmd.get("kind") == "feed" and not _guard_allow_feed(text):
                 out["blocked"] = "被喂食硬限额拦下（锁定/每日上限/最小间隔），不会真的出粮"
