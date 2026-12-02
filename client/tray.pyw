@@ -34,10 +34,9 @@ RUN_VALUE = "XiaoAiPetControl"
 # 单实例：命名互斥量，第二个实例直接退出
 # ---------------------------------------------------------------------------
 _mutex = ctypes.windll.kernel32.CreateMutexW(None, False, MUTEX_NAME)
-if ctypes.windll.kernel32.GetLastError() == 183:    # ERROR_ALREADY_EXISTS
-    # 已在运行：直接把面板带到前台
-    _open_panel()
-    sys.exit(0)
+# 注意：这里只记标志，不能直接调 _open_panel()——它还没定义，会 NameError
+# （旧代码就是这么写的，表现成「托盘已在跑时双击 start_client.vbs 没反应」）
+_ALREADY_RUNNING = ctypes.windll.kernel32.GetLastError() == 183   # ERROR_ALREADY_EXISTS
 
 
 def _open_panel() -> None:
@@ -70,17 +69,18 @@ def _start_bridge() -> str:
         return "已在运行"
     if not PYTHONW.is_file():
         return f"找不到运行时: {PYTHONW}"
-    flags = 0x00000008 | 0x00000200 | 0x01000000  # DETACHED | NEW_GROUP | BREAKAWAY
-    try:
-        subprocess.Popen(
-            [str(PYTHONW), str(BRIDGE_SCRIPT), "--run"],   # 必须带 --run 才常驻
-            cwd=str(APP_DIR), creationflags=flags,
-            stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
-            stderr=subprocess.DEVNULL, close_fds=True,
-        )
-    except OSError as e:
-        return f"启动失败: {e}"     # 托盘不能因拉起失败而崩
-    return "已启动"
+    cmd = [str(PYTHONW), str(BRIDGE_SCRIPT), "--run"]   # 必须带 --run 才常驻
+    base = dict(cwd=str(APP_DIR), stdin=subprocess.DEVNULL,
+                stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, close_fds=True)
+    # BREAKAWAY 在作业对象受限的宿主里会被拒绝，此时退回普通分离方式
+    for flags in (0x00000008 | 0x00000200 | 0x01000000,    # DETACHED|NEW_GROUP|BREAKAWAY
+                  0x00000008 | 0x00000200):                 # DETACHED|NEW_GROUP
+        try:
+            subprocess.Popen(cmd, creationflags=flags, **base)
+            return "已启动"
+        except OSError:
+            continue
+    return "启动失败"     # 托盘不能因拉起失败而崩
 
 
 def _post(path: str, payload: dict) -> str:
@@ -106,9 +106,18 @@ def _autostart_enabled() -> bool:
         return False
 
 
+def _autostart_target() -> str:
+    """开机自启的目标命令：必须是托盘（tray.pyw），不是 bridge。
+
+    只注册 bridge 的话，开机后没有托盘图标、没有看门狗，bridge 一挂就没人拉回来。
+    托盘起来会自己拉起 bridge（含面板 + HA 看门狗），所以注册托盘才是一劳永逸。
+    """
+    return f'"{PYTHONW}" "{APP_DIR / "tray.pyw"}"'
+
+
 def _autostart_toggle() -> str:
     import winreg
-    target = f'"{PYTHONW}" "{BRIDGE_SCRIPT}" --run'
+    target = _autostart_target()
     try:
         with winreg.OpenKey(winreg.HKEY_CURRENT_USER, RUN_KEY, 0,
                             winreg.KEY_SET_VALUE) as k:
@@ -189,10 +198,12 @@ def _watch_bridge() -> None:
 
     def loop():
         # 不能用 while _icon.visible：线程先于 icon.run() 启动，visible
-        # 那时是 False，循环体一次都不会执行（看门狗等于没装）
+        # 那时是 False，循环体一次都不会执行（看门狗等于没装）。
+        # 同理循环体内也不能再判 _icon.visible——图标被折叠进托盘溢出区时它是 False，
+        # 会导致 bridge 挂了却永远不拉回来（实测踩过）。
         while True:
             try:
-                if _icon.visible and not _bridge_alive():
+                if not _bridge_alive():
                     _start_bridge()
                     time.sleep(20)      # 给冷启动留时间，避免反复拉
             except Exception:
@@ -202,7 +213,32 @@ def _watch_bridge() -> None:
     threading.Thread(target=loop, daemon=True).start()
 
 
+def _autostart_ensure() -> None:
+    """每次启动都把自启项写成「托盘」，保证换目录/换运行时后仍能自愈。
+
+    用户如果手动在菜单里关掉自启，这里会重新打开——这是刻意为之：
+    目标是「装上一劳永逸」，不像普通软件那样需要用户去设置里勾。
+    """
+    import winreg
+    target = _autostart_target()
+    try:
+        with winreg.OpenKey(winreg.HKEY_CURRENT_USER, RUN_KEY, 0,
+                            winreg.KEY_SET_VALUE) as k:
+            try:
+                cur, _ = winreg.QueryValueEx(k, RUN_VALUE)
+            except OSError:
+                cur = None
+            if cur != target:
+                winreg.SetValueEx(k, RUN_VALUE, 0, winreg.REG_SZ, target)
+    except OSError:
+        pass                                    # 注册表被策略锁定时静默跳过
+
+
 if __name__ == "__main__":
+    if _ALREADY_RUNNING:
+        _open_panel()                           # 已在运行：把面板带到前台后退出
+        sys.exit(0)
+    _autostart_ensure()
     msg = _start_bridge()
     notify({"已启动": "客户端已启动，正在连接小爱…"}.get(msg, msg))
     _watch_bridge()
