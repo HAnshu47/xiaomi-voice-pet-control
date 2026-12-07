@@ -32,7 +32,26 @@ from pathlib import Path
 # 配置区（按需修改）
 # ---------------------------------------------------------------------------
 BASE_DIR = Path(__file__).resolve().parent
-TOKEN_PATH = str(BASE_DIR / ".mi.token")          # 小米登录令牌（含密码派生物，勿外传）
+
+
+def _token_home() -> Path:
+    """令牌存放目录：优先用户目录，避免更新/重装 app 目录时被覆盖或丢失。
+
+    之前把 .mi.token 放在程序目录，重新解压安装包覆盖 app/ 时令牌就没了，
+    表现是面板显示「已登录」但轮询一直 401（口令完全没反应）。
+    """
+    base = os.environ.get("LOCALAPPDATA") or os.environ.get("APPDATA")
+    d = (Path(base) / "XiaoAiPetControl") if base else (Path.home() / ".xiaoaipetcontrol")
+    try:
+        d.mkdir(parents=True, exist_ok=True)
+    except Exception:  # noqa: BLE001
+        d = BASE_DIR
+    return d
+
+
+TOKEN_PATH = str(_token_home() / ".mi.token")      # 小米登录令牌（含密码派生物，勿外传）
+# 旧版可能残留的令牌位置，仅用于一次性迁移
+LEGACY_TOKEN_PATHS = [BASE_DIR / ".mi.token", Path(r"D:\xiaomi\.mi.token")]
 STATE_PATH = BASE_DIR / "voice_bridge.state"      # 记录已处理到哪条，重启不会重复触发
 LOG_PATH = BASE_DIR / "voice_bridge.log"
 
@@ -85,6 +104,35 @@ UA_MINA = ("MiHome/6.0.103 (com.xiaomi.mihome; build:6.0.103.1; iOS 14.4.0) "
            "Alamofire/6.0.103 MICO/iOSApp/appStore/6.0.103")
 
 log = logging.getLogger("voice_bridge")
+
+# 进程启动时刻（毫秒）。用于前缀水位线：启动前的历史口令不重放。
+PROCESS_START_MS = int(time.time() * 1000)
+
+
+def migrate_token() -> None:
+    """把旧位置残留的 .mi.token 搬到用户目录（仅当新位置缺失/为空时）。
+
+    幂等：每次启动都跑一遍，新位置已有有效令牌就直接跳过。
+    """
+    new = Path(TOKEN_PATH)
+    try:
+        if new.is_file() and new.stat().st_size > 20:
+            return
+    except Exception:  # noqa: BLE001
+        pass
+    for old in LEGACY_TOKEN_PATHS:
+        try:
+            if not (old.is_file() and old.stat().st_size > 20):
+                continue
+            new.write_bytes(old.read_bytes())
+            try:
+                os.chmod(new, 0o600)
+            except Exception:  # noqa: BLE001
+                pass
+            log.info("已把登录令牌迁移到 %s（原位置 %s）", new, old)
+            return
+        except Exception:  # noqa: BLE001
+            continue
 
 
 def _save_commands(cmds: list) -> None:
@@ -997,6 +1045,17 @@ async def poll_loop(hardware: str, cookie: dict, probe_seconds: float = 0) -> No
     st = load_state()
     seen = deque(st.get("request_ids", []), maxlen=50)
     last_time = st.get("last_time", 0)
+    # 防重放：进程启动之前产生的口令一律不执行。
+    # 令牌失效期间（401）对话记录会越积越多，一恢复登录就会把它们成批"重放"，
+    # 实测出现过"刚恢复就自己出粮、自己铲屎"。这里把水位线直接抬到当前时刻，
+    # 只处理本进程起来之后真正新喊的口令。
+    skip_before = PROCESS_START_MS - 3000
+    if last_time < skip_before:
+        log.info("跳过启动前的历史口令（水位线推进到当前时刻，避免重放误触）")
+        last_time = skip_before
+        if not probe_seconds:
+            st.update({"last_time": last_time})
+            save_state(st)
     seen_set = set(seen)
     backoff = 1.0
     probe_end = time.time() + probe_seconds if probe_seconds else None
@@ -1018,6 +1077,9 @@ async def poll_loop(hardware: str, cookie: dict, probe_seconds: float = 0) -> No
                     COMMANDS = new_cmds
             records = await fetch_records(cookie, hardware)
             backoff = 1.0
+            if _session.get("auth_failed"):
+                _session["auth_failed"] = False
+                log.info("令牌已恢复有效，口令服务正常")
             for rec in records:
                 rid = rec.get("requestId") or f"{rec.get('time')}"
                 ts = rec.get("time", 0)
@@ -1066,13 +1128,16 @@ async def poll_loop(hardware: str, cookie: dict, probe_seconds: float = 0) -> No
                         fresh = await _relogin_cookie(cookie)
                         cookie.clear()
                         cookie.update(fresh)
+                        _session["auth_failed"] = False
                         log.info("自动续期完成，继续监听（无需人工干预）")
                         backoff = 1.0
                         continue
                     except Exception as e2:  # noqa: BLE001
-                        log.error("自动续期失败(%s)，请在面板「账号」页重新登录",
+                        _session["auth_failed"] = True
+                        log.error("自动续期失败(%s)，需要重新登录：打开面板 →「账号」页",
                                   str(e2)[:120])
                 else:
+                    _session["auth_failed"] = True
                     log.error("令牌已失效且自动续期被限流，等待下次尝试")
             await asyncio.sleep(backoff)
             backoff = min(backoff * 2, MAX_BACKOFF)
@@ -1091,7 +1156,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 _speaker_info = {"name": "", "hardware": "", "id": ""}
 _session = {"account": None, "cookie": {}, "hardware": "", "id": "", "name": "",
-            "poll_task": None}
+            "poll_task": None, "auth_failed": False}
 _LOOP: "asyncio.AbstractEventLoop | None" = None   # 主事件循环（面板线程回调用）
 
 
@@ -2260,7 +2325,12 @@ async function refreshLog() {
 async function refreshAcct() {
   const s = await jget('/api/status');
   const el = $('acct-status');
-  if (s.logged_in) {
+  if (s.logged_in && s.auth_failed) {
+    el.innerHTML = '<span style="color:#c0392b">● 令牌已失效</span>——口令不会执行，请在下方重新登录' +
+                   '｜音箱：' + s.speaker + '（' + s.hardware + '）';
+    $('btn-logout').style.display = '';
+    $('login-card').style.display = '';
+  } else if (s.logged_in) {
     el.innerHTML = '<span style="color:#2a9d5c">● 已登录</span>｜音箱：' + s.speaker +
                    '（' + s.hardware + '）｜口令 ' + s.commands + ' 条｜每 ' + s.poll + 's 轮询';
     $('btn-logout').style.display = '';
@@ -2270,9 +2340,11 @@ async function refreshAcct() {
     $('btn-logout').style.display = 'none';
     $('login-card').style.display = '';
   }
-  $('status').textContent = s.logged_in
-    ? `音箱：${s.speaker}（${s.hardware}）｜口令 ${s.commands} 条｜每 ${s.poll}s 轮询`
-    : '未登录——登录后开始监听';
+  $('status').textContent = !s.logged_in
+    ? '未登录——登录后开始监听'
+    : (s.auth_failed
+        ? '令牌已失效——口令不会执行，请到「账号」页重新登录'
+        : `音箱：${s.speaker}（${s.hardware}）｜口令 ${s.commands} 条｜每 ${s.poll}s 轮询`);
 }
 
 let LOGIN_POLL = null;
@@ -2798,6 +2870,7 @@ class _PanelHandler(BaseHTTPRequestHandler):
             self._send(200, {"speaker": _speaker_info["name"] or "未知",
                              "hardware": _speaker_info["hardware"] or "?",
                              "logged_in": bool(_session["cookie"]),
+                             "auth_failed": bool(_session.get("auth_failed")),
                              "ha_alive": ha_alive(), "ha_starting": ha_starting(),
                              "commands": len(COMMANDS), "poll": POLL_INTERVAL,
                              "feed_guard": guard_snapshot()})
@@ -2987,6 +3060,7 @@ async def main_async() -> None:
     ap.add_argument("-v", "--verbose", action="store_true")
     args = ap.parse_args()
     setup_logging(args.verbose)
+    migrate_token()
 
     if not (args.login or args.devices or args.probe or args.run):
         ap.print_help()
