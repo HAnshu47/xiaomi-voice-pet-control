@@ -1029,7 +1029,13 @@ def match_command(text: str) -> dict | None:
         # 同一句话重复抑制：非喂食口令 30 秒内不重复执行。
         # 喂食不走这条——重复对话记录已由 requestId 去重，若再压同句，
         # 用户隔十几秒喊第二遍「添加猫粮」会被静默吞掉（但小爱仍照训练计划回「已出粮」）。
-        if cmd.get("kind") != "feed" and norm and now - _last_text.get(norm, 0) < 30:
+        # 开关类口令是幂等的（开着再开一次无副作用），不能被同句抑制：
+        # 德业集成状态变更后静音 10 秒，关后马上开可能没生效，
+        # 用户十几秒后重试再被 30 秒抑制吞掉，就变成「关了以后打不开」。
+        svc = str(cmd.get("service") or "")
+        idempotent_switch = svc.endswith("/turn_on") or svc.endswith("/turn_off")
+        if (cmd.get("kind") != "feed" and not idempotent_switch
+                and norm and now - _last_text.get(norm, 0) < 30):
             log.info("口令「%s」与 30 秒内的上一次完全相同，跳过", text)
             return None
         # 喂食类口令额外过三道闸（急停锁定 / 每日上限 / 最小间隔）
