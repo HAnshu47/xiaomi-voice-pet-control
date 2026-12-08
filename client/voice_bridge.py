@@ -1036,6 +1036,9 @@ def match_command(text: str) -> dict | None:
         if cmd.get("kind") == "feed" and not _guard_allow_feed(text):
             return None
         _last_fired[label] = now
+        # 同句抑制只针对「连续重复同一句」。中间执行过别的命令（如 关→开→关），
+        # 设备状态已经变了，旧句的抑制必须清掉，否则第二次关闭会被静默吞掉。
+        _last_text.clear()
         _last_text[norm] = now
         if cmd.get("kind") == "feed":
             _guard_note_feed()
