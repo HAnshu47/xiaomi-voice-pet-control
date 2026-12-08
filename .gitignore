@@ -51,4 +51,12 @@ venv/
 .idea/
 .DS_Store
 Thumbs.db
-build/
+# 打包目录整体不入库，但运行用的 voice_bridge.py 要入库（与 client/ 副本保持一致）
+# 注意：取消忽略文件时必须逐级取消对父目录的忽略，否则 git 根本不会向下遍历
+!build/
+build/*
+!build/XiaoAiPetControl/
+build/XiaoAiPetControl/*
+!build/XiaoAiPetControl/app/
+build/XiaoAiPetControl/app/*
+!build/XiaoAiPetControl/app/voice_bridge.py
