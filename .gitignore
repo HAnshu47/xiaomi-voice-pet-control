@@ -60,3 +60,11 @@ build/XiaoAiPetControl/*
 !build/XiaoAiPetControl/app/
 build/XiaoAiPetControl/app/*
 !build/XiaoAiPetControl/app/voice_bridge.py
+# 德业除湿机集成代码要入库，避免重装时丢设备支持（账号凭据仍留在 .storage，不入库）
+!build/XiaoAiPetControl/config/
+build/XiaoAiPetControl/config/*
+!build/XiaoAiPetControl/config/homeassistant/
+build/XiaoAiPetControl/config/homeassistant/*
+!build/XiaoAiPetControl/config/homeassistant/custom_components/
+build/XiaoAiPetControl/config/homeassistant/custom_components/*
+!build/XiaoAiPetControl/config/homeassistant/custom_components/deye_dehumidifier/

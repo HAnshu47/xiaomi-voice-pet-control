@@ -158,26 +158,20 @@ def load_commands() -> list:
         data = json.loads(COMMANDS_JSON.read_text(encoding="utf-8"))
         cmds = []
         for c in data.get("commands", []):
+            if not isinstance(c, dict):
+                continue
             kws = [str(k).strip() for k in c.get("keywords", []) if str(k).strip()]
-            if not kws:
+            if not kws or not (c.get("script") or c.get("service")):
                 continue
-            entry: dict = {"keywords": kws}
-            if c.get("script"):
-                entry["script"] = str(c["script"])
-            elif c.get("service"):
-                entry["service"] = str(c["service"])
-                if c.get("data"):
-                    entry["data"] = c["data"]
-            else:
-                continue
-            # 注意：这两个字段曾经被这里丢掉，导致「喂食配额」和「单独冷却」静默失效
-            if c.get("cooldown") is not None:
+            # 整条复制，不再按白名单挑字段：cooldown / kind / allow_negative
+            # 已经在这里被静默丢过三次，新增字段不该再踩同一个坑。
+            entry: dict = dict(c)
+            entry["keywords"] = kws
+            if "cooldown" in entry:
                 try:
-                    entry["cooldown"] = float(c["cooldown"])
+                    entry["cooldown"] = float(entry["cooldown"])
                 except (TypeError, ValueError):
-                    pass
-            if c.get("kind"):
-                entry["kind"] = str(c["kind"])
+                    entry.pop("cooldown", None)
             cmds.append(entry)
         if cmds:
             return cmds
@@ -883,6 +877,18 @@ def _is_negative(text: str) -> bool:
     return any(w in text for w in NEGATIVE_WORDS)
 
 
+# 显式配置 allow_negative 的口令（如「关闭除湿机」）本身带否定词，
+# 不能当普通否定句拦掉；但「不要关闭除湿机」这类强否定仍必须拦。
+STRONG_NEGATIVE = ("不要", "别", "不用", "不许", "先别", "不要再")
+
+
+def _negative_allowed(text: str) -> bool:
+    if any(w in text for w in STRONG_NEGATIVE):
+        return False
+    return any(c.get("allow_negative") and _keyword_hit(text, c["keywords"])
+               for c in COMMANDS)
+
+
 _FILLER_RE = None
 
 
@@ -993,7 +999,7 @@ def match_command(text: str) -> dict | None:
     if any(w in text for w in PANIC_WORDS):
         guard_panic()
         return None
-    if _is_negative(text):
+    if _is_negative(text) and not _negative_allowed(text):
         log.info("口令「%s」含停止/否定词，不执行任何动作", text)
         return None
     norm = _normalize_text(text)
@@ -2901,7 +2907,7 @@ class _PanelHandler(BaseHTTPRequestHandler):
             cmd = None
             if any(w in text for w in PANIC_WORDS):
                 return self._send(200, {"match": None, "reason": "急停词：会锁定喂食 30 分钟"})
-            if _is_negative(text):
+            if _is_negative(text) and not _negative_allowed(text):
                 return self._send(200, {"match": None,
                                         "reason": "含停止/否定词，按设计不执行任何动作"})
             grams = parse_feed_amount(text)

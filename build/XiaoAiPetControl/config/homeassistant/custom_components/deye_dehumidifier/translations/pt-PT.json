@@ -1,0 +1,84 @@
+{
+  "title": "Deye Desumidificador",
+  "config": {
+    "abort": {
+      "already_configured_account": "Conta já configurada",
+      "reauth_successful": "A reautenticação bem efetuada"
+    },
+    "error": {
+      "cannot_connect": "Falha na ligação",
+      "invalid_auth": "Falha na autenticação",
+      "unknown": "Erro desconhecido"
+    },
+    "step": {
+      "reauth_confirm": {
+        "title": "Reutanticação na integração",
+        "description": "Inserir a senha para o utilizador: {username}",
+        "data": {
+          "password": "Senha"
+        }
+      },
+      "user": {
+        "description": "Por favor, insira suas credenciais de login do aplicativo _Deye Smart_",
+        "data": {
+          "username": "Número de telefone",
+          "password": "Senha"
+        }
+      }
+    }
+  },
+  "entity": {
+    "humidifier": {
+      "dehumidifier": {
+        "state_attributes": {
+          "mode": {
+            "state": {
+              "manual": "Manual",
+              "air_purifier": "Purificador de ar",
+              "clothes_dryer": "Secador de roupas"
+            }
+          }
+        }
+      }
+    },
+    "sensor": {
+      "temperature": {
+        "name": "Temperatura"
+      },
+      "humidity": {
+        "name": "Humidade"
+      }
+    },
+    "switch": {
+      "continuous": {
+        "name": "Desumidificação contínua"
+      },
+      "child_lock": {
+        "name": "Bloqueio anti crianças"
+      },
+      "anion": {
+        "name": "Anion"
+      },
+      "water_pump": {
+        "name": "Bomba de água"
+      }
+    },
+    "binary_sensor": {
+      "water_tank": {
+        "name": "Deposito de água",
+        "state": {
+          "on": "Cheio",
+          "off": "Não Cheio"
+        }
+      },
+      "defrosting": {
+        "name": "Descongelação"
+      }
+    },
+    "fan": {
+      "fan": {
+        "name": "Ventoinha"
+      }
+    }
+  }
+}

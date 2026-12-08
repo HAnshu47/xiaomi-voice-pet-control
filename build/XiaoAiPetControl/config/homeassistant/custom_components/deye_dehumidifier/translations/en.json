@@ -1,0 +1,84 @@
+{
+  "title": "Deye Dehumidifier",
+  "config": {
+    "abort": {
+      "already_configured_account": "Account is already configured",
+      "reauth_successful": "Re-authentication was successful"
+    },
+    "error": {
+      "cannot_connect": "Failed to connect",
+      "invalid_auth": "Invalid authentication",
+      "unknown": "Unexpected error"
+    },
+    "step": {
+      "reauth_confirm": {
+        "title": "Reauthenticate Integration",
+        "description": "Please reenter the password for: {username}",
+        "data": {
+          "password": "Password"
+        }
+      },
+      "user": {
+        "description": "Please enter your login credentials of the _Deye Smart_ app",
+        "data": {
+          "username": "Phone Number",
+          "password": "Password"
+        }
+      }
+    }
+  },
+  "entity": {
+    "humidifier": {
+      "dehumidifier": {
+        "state_attributes": {
+          "mode": {
+            "state": {
+              "manual": "Manual",
+              "air_purifier": "Air Purifier",
+              "clothes_dryer": "Clothes Dryer"
+            }
+          }
+        }
+      }
+    },
+    "sensor": {
+      "temperature": {
+        "name": "Temperature"
+      },
+      "humidity": {
+        "name": "Humidity"
+      }
+    },
+    "switch": {
+      "continuous": {
+        "name": "Continuous Dehumidify"
+      },
+      "child_lock": {
+        "name": "Child Lock"
+      },
+      "anion": {
+        "name": "Anion"
+      },
+      "water_pump": {
+        "name": "Water Pump"
+      }
+    },
+    "binary_sensor": {
+      "water_tank": {
+        "name": "Water Tank",
+        "state": {
+          "on": "Full",
+          "off": "Not full"
+        }
+      },
+      "defrosting": {
+        "name": "Defrosting"
+      }
+    },
+    "fan": {
+      "fan": {
+        "name": "Fan"
+      }
+    }
+  }
+}
