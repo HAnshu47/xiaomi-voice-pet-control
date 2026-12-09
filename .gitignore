@@ -23,8 +23,9 @@ voice_bridge.state
 voice_bridge.log
 voice_bridge.log.*
 /voice_bridge.json
-# client/ 下这份同样是个人配置（含自己设备的 entity_id 与口令），不进仓库
-client/voice_bridge.json
+# 口令配置纳入版本库（只含设备实体 ID 和口令，无账号密钥）
+# build/ 下那份的否定规则放在文件末尾（必须晚于 app/* 才生效）
+!client/voice_bridge.json
 
 # 备份与临时文件
 *.bak
@@ -60,6 +61,7 @@ build/XiaoAiPetControl/*
 !build/XiaoAiPetControl/app/
 build/XiaoAiPetControl/app/*
 !build/XiaoAiPetControl/app/voice_bridge.py
+!build/XiaoAiPetControl/app/voice_bridge.json
 # 德业除湿机集成代码要入库，避免重装时丢设备支持（账号凭据仍留在 .storage，不入库）
 !build/XiaoAiPetControl/config/
 build/XiaoAiPetControl/config/*

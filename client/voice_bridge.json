@@ -1,0 +1,86 @@
+{
+  "feed_enabled": true,
+  "commands": [
+    {
+      "keywords": [
+        "打扫猫砂盆",
+        "清理猫砂盆",
+        "铲屎",
+        "自动清洁"
+      ],
+      "service": "button/press",
+      "data": {
+        "entity_id": "button.quan_zi_dong_mao_ce_suo_max_start_resume_cleaning"
+      },
+      "cooldown": 15
+    },
+    {
+      "keywords": [
+        "喂猫",
+        "加餐",
+        "添加猫粮",
+        "喂猫粮",
+        "加点猫粮",
+        "补充猫粮",
+        "再喂一次",
+        "再来一份",
+        "出粮",
+        "加粮",
+        "喂点粮"
+      ],
+      "service": "select/select_option",
+      "data": {
+        "entity_id": "select.manual_feed",
+        "option": "1/10th Cup (10g)"
+      },
+      "cooldown": 5,
+      "kind": "feed"
+    },
+    {
+      "keywords": [
+        "倒猫砂",
+        "猫砂倒",
+        "清空猫砂"
+      ],
+      "service": "button/press",
+      "data": {
+        "entity_id": "button.quan_zi_dong_mao_ce_suo_max_dump_litter"
+      }
+    },
+    {
+      "keywords": [
+        "洗猫砂盆",
+        "清洗猫砂盆",
+        "洗猫砂",
+        "清洗猫砂"
+      ],
+      "service": "button/press",
+      "data": {
+        "entity_id": "button.quan_zi_dong_mao_ce_suo_max_start_maintenance_mode"
+      }
+    },
+    {
+      "keywords": [
+        "打开除湿机",
+        "开除湿机"
+      ],
+      "service": "humidifier/turn_on",
+      "data": {
+        "entity_id": "humidifier.deye_88a68d0f41be_dehumidifier"
+      },
+      "cooldown": 5
+    },
+    {
+      "keywords": [
+        "关闭除湿机",
+        "关除湿机"
+      ],
+      "service": "humidifier/turn_off",
+      "data": {
+        "entity_id": "humidifier.deye_88a68d0f41be_dehumidifier"
+      },
+      "cooldown": 5,
+      "allow_negative": true
+    }
+  ]
+}
