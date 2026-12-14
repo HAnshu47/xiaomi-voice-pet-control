@@ -1430,10 +1430,36 @@ def ha_starting() -> bool:
     return bool(ts) and time.time() - ts < 240
 
 
+def _ha_process_running() -> bool:
+    """是否已有 HA 主进程（按命令行匹配 -m homeassistant，不误伤别的 python）。
+
+    端口探针只看结果，进程探针看原因：HA 启动失败/初始化卡住时端口不通，
+    但进程还在，此时再拉只会越堆越多。
+    """
+    try:
+        import psutil
+        for p in psutil.process_iter(["cmdline"]):
+            try:
+                cmd = p.info.get("cmdline") or []
+                if any("homeassistant" in str(a) for a in cmd) and any(
+                        str(a) in ("-m", "homeassistant") for a in cmd):
+                    return True
+            except (psutil.NoSuchProcess, psutil.AccessDenied):
+                continue
+    except Exception:  # noqa: BLE001  psutil 不可用时退回端口判断
+        pass
+    return False
+
+
 def ha_start(force: bool = False) -> dict:
     """后台拉起 HA（hass.exe），成功返回 launched。"""
     import subprocess
 
+    # 进程级检查：HA 启动失败时端口不通，光靠 ha_alive() 会让看门狗反复补拉，
+    # 实测两天堆出 697 个 HA 进程互相抢配置锁，反而永远起不来。
+    # 只要还有 HA 进程存在（哪怕卡在初始化），就不再拉新的。
+    if _ha_process_running():
+        return {"ok": True, "msg": "HA 进程已存在（可能正在启动或初始化中）"}
     with _HA_LOCK:
         if ha_alive():
             return {"ok": True, "msg": "HA 已在运行"}
