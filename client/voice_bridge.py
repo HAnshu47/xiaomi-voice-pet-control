@@ -1117,9 +1117,24 @@ async def poll_loop(hardware: str, cookie: dict, probe_seconds: float = 0) -> No
                     log.info("本次出粮 %dg（%d 份）",
                              cmd["feed_grams"], cmd["feed_grams"] // FEED_GRAM_PER_UNIT)
                 code, body = exec_command(cmd)
-                log.info("HA %s -> HTTP %s %s", label, code, body[:80])
-                if code != 200:
-                    log.warning("HA 调用失败，保留时间戳以避免重复；下次重试请手动喊一次")
+                # HA 偶发 500（如铲屎 button.press 曾连续失败）时自动重试一次：
+                # 铲屎/开关/倒猫砂都幂等或无害，重试不会造成重复副作用。
+                # 喂食(seed feed)绝不自动重试——HA 可能"已执行但回失败"，重试会重复出粮。
+                if code != 200 and cmd.get("kind") != "feed":
+                    log.warning("HA %s 调用失败(HTTP %s)，1.5 秒后自动重试一次", label, code)
+                    await asyncio.sleep(1.5)
+                    code, body = exec_command(cmd)
+                    log.info("HA %s 重试 -> HTTP %s %s", label, code, body[:80])
+                if code == 200:
+                    pass
+                else:
+                    # 最终仍失败：清掉 match_command 刚设下的同句抑制和冷却，
+                    # 否则用户重喊同一句会在 30 秒内被静默吞掉（"喊很久没反应"的真因）。
+                    _last_text.pop(_normalize_text(text), None)
+                    fired_label = (cmd.get("script") or cmd.get("service") or "?") + str(
+                        (cmd.get("data") or {}).get("entity_id", ""))
+                    _last_fired.pop(fired_label, None)
+                    log.warning("HA 调用最终失败，已清除本条抑制标记；请重喊一次（无需等 30 秒）")
             if seen_set:
                 st.update({"last_time": last_time, "request_ids": list(seen)})
                 save_state(st)
