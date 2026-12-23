@@ -409,6 +409,60 @@ def exec_command(cmd: dict) -> tuple[int, str]:
     return 0, "口令映射缺少 script/service 字段"
 
 
+# ---------------------------------------------------------------------------
+# 微信通知（PushPlus）：口令执行成功/失败异步推送，失败静默降级不阻塞监听
+# 凭据存用户目录，不入库、覆盖 app 目录也不丢
+# ---------------------------------------------------------------------------
+NOTIFY_PATH = _token_home() / "notify.json"
+PUSHPLUS_URL = "http://www.pushplus.plus/send"
+
+
+def load_notify_cfg() -> dict:
+    try:
+        d = json.loads(NOTIFY_PATH.read_text(encoding="utf-8"))
+        if isinstance(d, dict):
+            return {"token": str(d.get("token") or "").strip(),
+                    "enabled": bool(d.get("enabled", True))}
+    except Exception:  # noqa: BLE001
+        pass
+    return {"token": "", "enabled": True}
+
+
+def save_notify_cfg(token: str, enabled: bool) -> None:
+    try:
+        NOTIFY_PATH.write_text(
+            json.dumps({"token": token.strip(), "enabled": enabled}, ensure_ascii=False),
+            encoding="utf-8")
+    except Exception as e:  # noqa: BLE001
+        log.warning("保存微信通知配置失败: %s", str(e)[:120])
+
+
+def _notify_worker(title: str, content: str, token: str) -> None:
+    from urllib import request as urlrequest
+    payload = json.dumps({"token": token, "title": title,
+                          "content": content, "template": "txt"}).encode("utf-8")
+    req = urlrequest.Request(PUSHPLUS_URL, data=payload, method="POST",
+                             headers={"Content-Type": "application/json"})
+    try:
+        with urlrequest.urlopen(req, timeout=8) as r:
+            resp = json.loads(r.read().decode("utf-8", "replace"))
+        if resp.get("code") == 200:
+            log.info("微信通知已发送：%s", title)
+        else:
+            log.warning("微信通知被拒：%s", str(resp)[:120])
+    except Exception as e:  # noqa: BLE001
+        log.warning("微信通知发送失败（不影响口令）：%s", str(e)[:120])
+
+
+def send_notify(title: str, content: str) -> None:
+    """后台线程异步发送，绝不阻塞监听循环；未配置或关闭时直接返回。"""
+    cfg = load_notify_cfg()
+    if not cfg["enabled"] or not cfg["token"]:
+        return
+    threading.Thread(target=_notify_worker, args=(title, content, cfg["token"]),
+                     daemon=True).start()
+
+
 # 集成 -> 品牌显示名。按实体「所属 HA 集成」分品牌，避免厂商名把同一
 # 集成的设备拆散（如小米米家集成下厂商有 小米/米家/小白 等多种）。
 # 集成列表从 HA config_entries 动态获取，新装的品牌集成（如德业）自动出现。
@@ -1135,6 +1189,15 @@ async def poll_loop(hardware: str, cookie: dict, probe_seconds: float = 0) -> No
                         (cmd.get("data") or {}).get("entity_id", ""))
                     _last_fired.pop(fired_label, None)
                     log.warning("HA 调用最终失败，已清除本条抑制标记；请重喊一次（无需等 30 秒）")
+                # 微信通知：成功/失败都报，自动重试只在最终结果报一次
+                ok = code == 200
+                amount = (f"（{cmd['feed_grams']}g / {cmd['feed_grams'] // FEED_GRAM_PER_UNIT} 份）"
+                          if cmd.get("feed_grams") else "")
+                send_notify(
+                    ("✅ 执行成功" if ok else "❌ 执行失败") + f"：{text}",
+                    f"口令：{text}{amount}\n动作：{label}\n结果："
+                    + ("成功" if ok else f"失败（HTTP {code}）{chr(10) + body[:120] if body else ''}")
+                    + f"\n时间：{time.strftime('%Y-%m-%d %H:%M:%S')}")
             if seen_set:
                 st.update({"last_time": last_time, "request_ids": list(seen)})
                 save_state(st)
@@ -2094,6 +2157,22 @@ PANEL_HTML = r"""<!DOCTYPE html>
       </div>
     </details>
   </div>
+  <div class="card">
+    <h3>微信通知（PushPlus）</h3>
+    <div class="hint" style="margin-bottom:8px">
+      每次口令执行成功/失败都会推送到微信。微信搜「PushPlus」公众号关注 → 获取 token → 填到下面。
+    </div>
+    <label>PushPlus token</label>
+    <input type="text" id="in-notify-token" placeholder="粘贴 PushPlus token">
+    <div class="row" style="margin-top:10px; align-items:center">
+      <label style="display:flex; align-items:center; gap:6px; margin:0">
+        <input type="checkbox" id="in-notify-enabled" checked style="width:auto"> 启用通知
+      </label>
+      <button class="pri" onclick="saveNotify()">保存</button>
+      <button class="act" onclick="testNotify()">发送测试</button>
+    </div>
+    <div class="msg" id="msg-notify"></div>
+  </div>
 </div>
 <div id="tab-ic" class="tab" style="display:none">
   <div class="card" id="ha-down-card" style="display:none; border-color:#f6ad55; background:#fffaf0">
@@ -2401,6 +2480,30 @@ async function refreshAcct() {
     : (s.auth_failed
         ? '令牌已失效——口令不会执行，请到「账号」页重新登录'
         : `音箱：${s.speaker}（${s.hardware}）｜口令 ${s.commands} 条｜每 ${s.poll}s 轮询`);
+  if (!NOTIFY_LOADED) {
+    NOTIFY_LOADED = true;
+    loadNotify();
+  }
+}
+
+let NOTIFY_LOADED = false;
+async function loadNotify() {
+  try {
+    const d = await jget('/api/notify');
+    $('in-notify-token').value = d.token || '';
+    $('in-notify-enabled').checked = d.enabled !== false;
+  } catch (e) {}
+}
+async function saveNotify() {
+  const d = await jpost('/api/notify', {
+    token: $('in-notify-token').value.trim(),
+    enabled: $('in-notify-enabled').checked
+  });
+  showMsg('msg-notify', d.ok ? '已保存' : (d.error || '保存失败'), !!d.ok);
+}
+async function testNotify() {
+  const d = await jpost('/api/notify/test', {});
+  showMsg('msg-notify', d.ok ? '测试通知已发送，请查收微信' : (d.error || '发送失败'), !!d.ok);
 }
 
 let LOGIN_POLL = null;
@@ -2932,6 +3035,8 @@ class _PanelHandler(BaseHTTPRequestHandler):
                              "feed_guard": guard_snapshot()})
         elif self.path == "/api/guard":
             self._send(200, guard_snapshot())
+        elif self.path == "/api/notify":
+            self._send(200, load_notify_cfg())
         else:
             self._send(404, {"error": "not found"})
 
@@ -3032,6 +3137,18 @@ class _PanelHandler(BaseHTTPRequestHandler):
                                  "error": f"任务才开始 {int(age)} 秒，再等一会儿"})
         elif self.path == "/api/ha/start":
             self._send(200, ha_start())
+        elif self.path == "/api/notify":
+            token = str(body.get("token", "") or "").strip()
+            enabled = bool(body.get("enabled", True))
+            save_notify_cfg(token, enabled)
+            self._send(200, {"ok": True, **load_notify_cfg()})
+        elif self.path == "/api/notify/test":
+            cfg = load_notify_cfg()
+            if not cfg["token"]:
+                return self._send(200, {"ok": False, "error": "请先填写 PushPlus token"})
+            send_notify("✅ 测试通知：小爱宠物控制",
+                        "微信通知已配置成功\n以后每次口令执行成功/失败都会推送到这里。")
+            self._send(200, {"ok": True})
         elif self.path == "/api/ic/flow":
             handler = str(body.get("handler", "") or "").strip()
             status, data = _ha_api("POST", "/api/config/config_entries/flow",
