@@ -437,7 +437,8 @@ def save_notify_cfg(token: str, enabled: bool) -> None:
         log.warning("保存微信通知配置失败: %s", str(e)[:120])
 
 
-def _notify_worker(title: str, content: str, token: str) -> None:
+def pushplus_send(title: str, content: str, token: str) -> tuple[bool, str]:
+    """同步调用 PushPlus，返回 (是否成功, 说明)。供后台线程与测试接口共用。"""
     from urllib import request as urlrequest
     payload = json.dumps({"token": token, "title": title,
                           "content": content, "template": "txt"}).encode("utf-8")
@@ -447,11 +448,18 @@ def _notify_worker(title: str, content: str, token: str) -> None:
         with urlrequest.urlopen(req, timeout=8) as r:
             resp = json.loads(r.read().decode("utf-8", "replace"))
         if resp.get("code") == 200:
-            log.info("微信通知已发送：%s", title)
-        else:
-            log.warning("微信通知被拒：%s", str(resp)[:120])
+            return True, "已发送"
+        return False, str(resp.get("msg") or resp)[:160]
     except Exception as e:  # noqa: BLE001
-        log.warning("微信通知发送失败（不影响口令）：%s", str(e)[:120])
+        return False, f"{type(e).__name__}: {str(e)[:120]}"
+
+
+def _notify_worker(title: str, content: str, token: str) -> None:
+    ok, msg = pushplus_send(title, content, token)
+    if ok:
+        log.info("微信通知已发送：%s", title)
+    else:
+        log.warning("微信通知被拒（不影响口令）：%s", msg)
 
 
 def send_notify(title: str, content: str) -> None:
@@ -3146,9 +3154,11 @@ class _PanelHandler(BaseHTTPRequestHandler):
             cfg = load_notify_cfg()
             if not cfg["token"]:
                 return self._send(200, {"ok": False, "error": "请先填写 PushPlus token"})
-            send_notify("✅ 测试通知：小爱宠物控制",
-                        "微信通知已配置成功\n以后每次口令执行成功/失败都会推送到这里。")
-            self._send(200, {"ok": True})
+            ok, msg = pushplus_send(
+                "✅ 测试通知：小爱宠物控制",
+                "微信通知已配置成功\n以后每次口令执行成功/失败都会推送到这里。",
+                cfg["token"])
+            self._send(200, {"ok": ok, "error": "" if ok else msg})
         elif self.path == "/api/ic/flow":
             handler = str(body.get("handler", "") or "").strip()
             status, data = _ha_api("POST", "/api/config/config_entries/flow",
